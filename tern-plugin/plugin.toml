@@ -1,0 +1,13 @@
+schema = 1
+id = "adjutant"
+name = "Adjutant"
+version = "0.6.0"
+description = "从看板了解项目现状，在关系画布中追溯决策、对照相关任务与需求，选取卡片引用回复。"
+icon = "compass"
+host = "host.luau"
+window = "window.luau"
+
+[ui.main]
+entry = "view.luau"
+modules = ["reader.luau", "review.luau", "canvas.luau", "graph.luau", "drawing.luau"]
+styles = ["view.css", "canvas.css"]
