@@ -11,6 +11,7 @@ local groups = {
     history = { label = '历史', icon = 'history', error = 'historyError' },
     review = { label = '归档审阅', icon = 'box' },
     bundle = { label = '画布选区', icon = 'clipboard' },
+    batch = { label = '待发批注', icon = 'message' },
     knowledge = { label = '知识', icon = 'lightbulb', error = 'knowledgeError', empty = '把可跨项目复用的 Markdown 放入上方目录即可。不会自动导入项目资料。' },
 }
 local navigation = { 'overview', 'questions', 'recap', 'lines', 'tasks', 'needs', 'history', 'review', 'knowledge' }
@@ -19,6 +20,7 @@ local canvas, startCard
 local model, dialog, queued, confirmation
 local scope, layout, query = 'overview', 'board', ''
 local controls, rows = {}, {}
+local replies = {}
 local draw, navigate, body
 
 local function el(ui, key, parent, class, text, tag)
@@ -55,7 +57,7 @@ local function title(kind, item)
     return (item.id and code(kind, item) .. ' ' or '') .. item.title
 end
 
-local searchFields = { 'id', 'title', 'date', 'body', 'status', 'next', 'blocked', 'verify', 'source' }
+local searchFields = { 'id', 'title', 'date', 'body', 'status', 'next', 'blocked', 'verified', 'verify', 'source' }
 local function matches(item, needle)
     if item.id and needle == '#' .. item.id then return true end
     for _, name in ipairs(searchFields) do
@@ -80,6 +82,19 @@ local function dismissed(ui)
     end
 end
 
+function api.countReplies(ui)
+    ui.classes('batch', #replies == 0 and 'adj-hidden' or 'adj-button adj-primary')
+    ui.text('batchLabel', '批注 · ' .. #replies)
+end
+
+function api.manage(u, kind, item, action)
+    u.send(action, 'click', kind .. ':' .. item.source)
+end
+
+function api.editable(kind, item)
+    return item.path or (kind ~= 'recap' and item.source and item.source:match(':%d+$'))
+end
+
 function api.key(kind, item)
     return kind .. ':' .. (item.id or item.path or item.layoutId or item.source)
 end
@@ -87,7 +102,19 @@ function api.citation(kind, item, chapter)
     local name = title(kind, item)
     local text = item.body or ''
     if item.details then
-        text = (item.status or '') .. (item.next and (' 下一步：' .. item.next) or '')
+        local parts = {}
+        local count = (item.next and 1 or 0) + (item.verify and 1 or 0)
+            + (item.blocked and 1 or 0) + (item.verified and 1 or 0)
+        local limit = math.floor(180 / math.max(count, 1)) - 6
+        local function add(label, value)
+            if value then table.insert(parts, label .. shorten(value, limit)) end
+        end
+        add('下一步：', item.next)
+        add('待验证：', item.verify)
+        add('阻塞：', item.blocked)
+        add('已验证：', item.verified)
+        if item.status then table.insert(parts, item.status) end
+        text = table.concat(parts, ' ')
     elseif chapter then
         name ..= ' › ' .. chapter.title
         text = chapter.body
@@ -140,9 +167,10 @@ local function card(ui, parent, key, item, kind, needle)
         end
     end
     if item.details then
-        snippet('now', 'adj-now', '', item.status or item.details[1] or '未写明现状', 105)
+        snippet('now', 'adj-now', '', item.status or item.details[1], 105)
         snippet('block', 'adj-note', '阻塞　', item.blocked, 62)
         snippet('next', 'adj-next', '下一步　', item.next or '未写明', 96)
+        snippet('verified', 'adj-now', '已验证　', item.verified, 76)
         snippet('verify', 'adj-verify', '待验证　', item.verify, 76)
     elseif item.chapters then
         snippet('status', 'adj-status', '', item.status, 88)
@@ -150,7 +178,14 @@ local function card(ui, parent, key, item, kind, needle)
     else
         snippet('preview', 'adj-preview', '', item.body, 118)
     end
-    local answer = button(ui, key .. 'reply', box, '回复', 'adj-button adj-answer')
+    local actions = el(ui, key .. 'actions', box, 'adj-row adj-card-actions')
+    if api.editable(kind, item) then
+        local archive = button(ui, key .. 'archive', actions, '归档', 'adj-button adj-answer adj-archive')
+        rows[archive] = function(u) api.manage(u, kind, item, 'cardArchive') end
+        local delete = button(ui, key .. 'delete', actions, '删除', 'adj-button adj-answer adj-delete')
+        rows[delete] = function(u) api.manage(u, kind, item, 'cardDelete') end
+    end
+    local answer = button(ui, key .. 'reply', actions, '回复', 'adj-button adj-answer adj-respond')
     rows[answer] = function(u) dialog = readCard(u, api, model, kind, item, needle, true, dismissed) end
 end
 
@@ -314,6 +349,8 @@ draw = function(ui, m)
     controls, rows, confirmation = {}, {}, nil
     if not model or model.pane ~= m.pane or model.cwd ~= m.cwd then
         scope, query, layout, startCard = 'overview', '', 'board', nil
+        replies = {}
+        api.replies = replies
     end
     if m.canvasStart then scope, query, layout, startCard = 'overview', '', 'canvas', m.canvasStart end
     model = m
@@ -343,6 +380,9 @@ draw = function(ui, m)
     el(ui, 'project', top, 'adj-project', shared and '用户共享知识' or m.project or '项目看板')
     if location and not m.sidebar then el(ui, 'cwd', top, 'adj-path', location) end
     el(ui, 'space', top, 'adj-grow')
+    button(ui, 'batch', top, '批注 · ' .. #replies, #replies == 0 and 'adj-hidden' or 'adj-button adj-primary', function(u)
+        dialog = readCard(u, api, model, 'batch', { title = '核对引用和回复' }, '', false, dismissed)
+    end, 'message')
     button(ui, 'refresh', top, '刷新', 'adj-button adj-refresh', nil, 'repeat')
     if m.canDock or m.sidebar then button(ui, 'dock', top, m.sidebar and '展开' or '侧栏', 'adj-button adj-dock', nil, 'sidebar') end
     button(ui, 'close', top, nil, 'adj-button adj-close', nil, 'x')
@@ -354,6 +394,10 @@ end
 return {
     mount = draw,
     update = function(ui, m)
+        if m.replyResult then
+            if dialog then dialog(ui, { ev = 'replyResult', value = m.replyResult }) end
+            return
+        end
         if m.canvasKnowledge then
             if canvas and not dialog then
                 model.knowledge, model.knowledgeDir, model.knowledgeError = m.knowledge, m.knowledgeDir, m.knowledgeError
@@ -383,6 +427,8 @@ return {
         if ev.ev ~= 'click' then return end
         local action = rows[ev.key] or controls[ev.key]
         if action then action(ui)
+        elseif (ev.key == 'close' or ev.key == 'dock') and #replies > 0 then
+            controls.batch(ui)
         elseif ev.key == 'close' or (not model.loading and (ev.key == 'refresh' or ev.key == 'dock')) then ui.send(ev.key, 'click', '') end
     end,
 }

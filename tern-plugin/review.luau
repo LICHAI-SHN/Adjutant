@@ -11,6 +11,34 @@ return function(ui, api, model)
     if model.files then choose('project', '当前项目') end
     choose('user', '共享知识')
     local box = el(ui, 'reviewResults', 'main', 'adj-results adj-table adj-review-results')
+    if model.reviewCard then
+        local user = scope == 'user'
+        local deleting = model.reviewCard.action == 'delete'
+        local action = deleting and '删除' or '归档'
+        local target = user and '用户共享知识（所有项目）' or model.project
+        local item = data.item
+        local function cancel(u) u.send(user and 'knowledge' or 'overview', 'click', '') end
+        button(ui, 'cancelCard', bar, '返回', 'adj-button adj-back', cancel, 'arrow-left')
+        if data.error then el(ui, 'failure', box, 'adj-note', data.error); return end
+        el(ui, 'reviewTitle', box, 'adj-review-title', action .. ' · ' .. item.title)
+        el(ui, 'source', box, 'adj-source', target .. ' · ' .. item.source)
+        el(ui, 'excerpt', box, 'adj-quote', item.excerpt)
+        el(ui, 'impact', box, 'adj-impact', item.impact)
+        if item.blocked then el(ui, 'blocked', box, 'adj-note', item.blocked); return end
+        local consequence = deleting and '删除原文，不留跳转链接。可从归档卷恢复副本。' or
+            '请确认此项已结束或不再适用。保存原文并留下归档索引。'
+        el(ui, 'cardRisk', box, 'adj-note', consequence .. '未检查外部引用和附件，请暂停并行编辑。')
+        local function check(u)
+            u.confirm('applyCard', { title = '确认' .. action .. '这张卡片？',
+                message = target .. ' · ' .. item.source .. '\n' .. item.title .. '\n' .. consequence,
+                confirm = '确认' .. action, cancel = '取消', default = 'cancel' })
+        end
+        button(ui, 'applyCard', box, '确认' .. action .. '…', 'adj-button adj-primary adj-apply-card', check)
+        el(ui, 'original', box, 'adj-text', item.original)
+        return function(u, ev)
+            if ev.key == 'applyCard' and ev.value == 'confirm' then u.send('cardApply', 'click', '') end
+        end
+    end
     if data.error then el(ui, 'failure', box, 'adj-note', data.error); return end
     if data.message then el(ui, 'message', box, 'adj-review-message', data.message) end
     local items, volumes = data.candidates, data.volumes

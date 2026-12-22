@@ -99,6 +99,7 @@ local function load(cx, shared)
             if model.page then return end
             local patch = failure and { knowledge = {}, knowledgeError = '读取失败：' .. tostring(failure) } or data
             patch.canvasKnowledge = true
+            model.knowledge = patch.knowledge
             tern.ui.update(mountId, patch)
             return
         end
@@ -136,7 +137,7 @@ local function loadKnowledge(cx)
 end
 
 -- Only this boundary knows paths. The UI supplies choices, never a directory or command.
-local function review(cx, scope, action, value)
+local function review(cx, scope, action, value, card)
     local model = current
     local user = scope == 'user'
     local home = tern.getenv('USERPROFILE') or tern.getenv('HOME')
@@ -145,15 +146,26 @@ local function review(cx, scope, action, value)
     local root = user and home .. '/.adjutant' or model.files.dir
     local request = { root = root, scope = scope, op = action }
     if not user then request.projectRoot = model.projectRoot end
-    if action ~= 'preview' then
+    if action == 'cardPreview' then
+        request.card = card
+    elseif action ~= 'preview' then
         if model.page ~= 'review' or not model.review or not model.review.token or model.reviewScope ~= scope then return end
         request.token, request.confirmed = model.review.token, true
-        if action == 'archive' then request.ids = value:split(',') else request.volume = value end
+        if action == 'cardApply' then
+            if not model.reviewCard or not model.review.item or model.review.item.blocked then return end
+            request.card = model.reviewCard
+        elseif action == 'archive' then request.ids = value:split(',') else request.volume = value end
     end
+    model.reviewCard = request.card
     model.reviewScope, model.page, model.review = scope, 'review', nil
     model.loading = true
     tern.ui.update(mountId, model)
-    local function finish(data)
+    local function finish(data, fresh)
+        if action == 'cardApply' and data.message then
+            fresh:toast('success', data.message)
+            if user then loadKnowledge(fresh) else refresh(fresh) end
+            return
+        end
         model.loading, model.review = false, data
         tern.ui.update(mountId, model)
     end
@@ -161,17 +173,38 @@ local function review(cx, scope, action, value)
         finish({ candidates = {}, volumes = {}, message = '还没有建立用户知识库。' })
         return
     end
+    model.reviewSerial = (model.reviewSerial or 0) + 1
+    local serial = model.reviewSerial
     local ok = pcall(tern.process.run, { 'node', tern.plugin.dir .. '/archive.mjs' },
         { stdin = tern.json.encode(request), cwd = tern.plugin.dir }, function(result, fresh)
-            if not matches(fresh, model) or model.page ~= 'review' or model.reviewScope ~= scope then return end
+            if not matches(fresh, model) or model.page ~= 'review' or model.reviewSerial ~= serial then return end
             local valid, data = pcall(tern.json.decode, result.stdout)
             if not valid or type(data) ~= 'table' then
                 finish({ error = '归档工具未返回结果。' .. (result.stderr or ''):sub(1, 250) })
             else
-                finish(data)
+                finish(data, fresh)
             end
         end)
     if not ok then finish({ error = '归档审阅需要本机安装 Node.js 18 或更高版本。' }) end
+end
+
+local function cardReview(cx, key, value)
+    local kind, source = value:match('^(%a+):(.+)$')
+    local user = kind == 'knowledge'
+    local role = ({ lines = 'state', needs = 'direction', questions = 'direction', history = 'history' })[kind]
+    if not role and not user and kind ~= 'tasks' then return end
+    for _, item in ipairs(current[kind] or {}) do
+        if item.source == source and not item.issue then
+            local card = {
+                kind = kind, source = item.path or source,
+                digest = item.digest or current.digests[role],
+                action = key == 'cardDelete' and 'delete' or 'archive',
+            }
+            review(cx, user and 'user' or 'project', 'cardPreview', nil, card)
+            return
+        end
+    end
+    cx:toast('warning', '卡片已变化，请刷新后重试。')
 end
 
 local function loadRecaps(cx)
@@ -227,11 +260,12 @@ end
 
 local pending
 local function insertReply(cx, message)
-    if pending then return end
+    if pending then tern.ui.update(mountId, { replyResult = 'busy' }); return end
     local model = current
     local id, before, surface = composer(cx, model.pane)
     if not id then
         cx:toast('info', '当前没有可编辑的对话草稿，请使用「复制回复」。')
+        tern.ui.update(mountId, { replyResult = 'unavailable' })
         return
     end
     local added = before == '' and message or '\n\n' .. message
@@ -245,9 +279,10 @@ local function insertReply(cx, message)
         if not matches(fresh, model) then return end
         local now, text, currentSurface = composer(fresh, model.pane)
         if currentSurface == surface and now == id and text == before .. added then
-            close()
+            tern.ui.update(mountId, { replyResult = 'ok' })
             fresh:toast('success', '已追加到对话草稿，尚未发送。')
         else
+            tern.ui.update(mountId, { replyResult = 'unverified' })
             fresh:toast('warning', '未确认写入，请先核对草稿。回复仍在面板里。')
         end
     end)
@@ -300,6 +335,10 @@ local function open(cx, sidebar, existing)
                 else
                     refresh(fresh)
                 end
+            elseif (ev.key == 'cardArchive' or ev.key == 'cardDelete') and not current.loading then
+                cardReview(fresh, ev.key, ev.value)
+            elseif ev.key == 'cardApply' and current.page == 'review' then
+                review(fresh, current.reviewScope, 'cardApply')
             elseif ev.key == 'review' and current.cwd then
                 review(fresh, ev.value == 'user' and 'user' or 'project', 'preview')
             elseif (ev.key == 'archive' or ev.key == 'restore') and current.page == 'review' then
@@ -340,7 +379,7 @@ end
 tern.on('focus', follow)
 tern.on('cwd', follow)
 tern.on('agent_finished', function(ev, cx)
-    if current and ev.pane == current.pane and not current.page then refresh(cx) end
+    if current and not pending and ev.pane == current.pane and not current.page then refresh(cx) end
 end)
 tern.on('pane_closed', function(ev)
     if current and current.pane == ev.pane then close() end

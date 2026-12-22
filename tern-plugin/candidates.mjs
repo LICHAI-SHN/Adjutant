@@ -36,7 +36,7 @@ function scan(file) {
     if (comment) { comment = !raw.includes('-->'); continue; }
     const open = /^\s*(`{3,}|~{3,})/.exec(raw);
     if (open) { fence = new RegExp(`^\\s*${open[1][0]}{${open[1].length},}$`); continue; }
-    if (marker.test(raw)) { rows.push({ boundary: true }); continue; }
+    if (marker.test(raw)) { rows.push({ boundary: true, start }); continue; }
     if (/^\s*<!--/.test(raw)) { comment = !raw.includes('-->'); continue; }
     const heading = /^ {0,3}(#{1,6})\s+(.+)/.exec(raw);
     const level = heading?.[1].length || 0;
@@ -44,7 +44,7 @@ function scan(file) {
     if (skip) continue;
     const links = raw.replace(/(`+).*?\1/g, '').replace(/<!--.*?-->/g, '');
     const s = clean(heading ? links.replace(/^ *#+\s+|\s+#+$/g, '') : links);
-    if (level && archive.test(s)) { skip = level; rows.push({ boundary: true }); continue; }
+    if (level && archive.test(s)) { skip = level; rows.push({ boundary: true, start }); continue; }
     const nested = /^(?:\s|>)/.test(raw);
     rows.push({ n, start, end, raw: links, s, level, nested, list: /^(?:[-+*]|\d+[.)])\s+/.test(raw) });
   }
@@ -352,6 +352,57 @@ function references(docs) {
       }
     }
   }
+}
+
+// Manual selection is not evidence for automatic retirement. Derive a single
+// card from the same scanned records, never from client-provided byte ranges.
+export function findCard(files, file, kind, line) {
+  const docs = files.map(f => ({ file: f, rows: scan(f), items: [] }));
+  const doc = docs.find(d => d.file === file);
+  const { rows } = doc;
+  const whole = kind === 'tasks' || kind === 'knowledge';
+  if (marker.test(file.text)) throw Error('这张卡片已归档。');
+  let item;
+  if (whole) {
+    const title = rows.find(r => r.level === 1)?.s || basename(file.name);
+    item = make(file, rows, title, '手动选择整张卡片。', true);
+  } else {
+    const i = rows.findIndex(r => r.n === line && !r.meta);
+    const head = rows[i];
+    const ambiguous = () => { throw Error('无法安全区分这张卡片与相邻原文，请检查 Markdown 分段。'); };
+    if (!head || head.nested || (!head.level && !head.list)) ambiguous();
+    let parent = i - 1;
+    while (parent >= 0 && !rows[parent].level && !rows[parent].boundary) parent--;
+    const section = rows[parent];
+    const question = kind === 'questions';
+    const record = numbered(file.kind, head, /^已确认/.test(section?.s));
+    if (question) {
+      if (!head.list || !/待澄清|还没定|待定|待决|等你拍板|^open questions$/i.test(section?.s)) ambiguous();
+    } else if (!record && !(kind === 'lines' && head.level && /在走|进行中|工作项|当前状态|下次从哪里接|^active|^in progress/i.test(section?.s))) ambiguous();
+    let j = i + 1;
+    for (; j < rows.length; j++) {
+      const row = rows[j];
+      if (row.boundary || (row.level && (!head.level || row.level <= head.level))) break;
+      if (head.list && !row.nested) {
+        if (row.list) break;
+        ambiguous();
+      }
+      if (head.level && numbered(file.kind, row, false)) {
+        if (row.level) ambiguous();
+        break;
+      }
+    }
+    const title = record && !question ? `${record.id}｜${record.rest}` : head.s;
+    item = make(file, rows.slice(i, j), title, '手动选择当前条目。');
+    // Fenced examples are omitted by scan. Never leave a partial example or
+    // silently remove a trailing comment attached to the following entry.
+    const limit = rows[j]?.start ?? file.text.length;
+    const tail = file.text.slice(item.end, limit);
+    if (tail.trim()) ambiguous();
+  }
+  doc.items.push(item);
+  references(docs);
+  return item;
 }
 
 export function findCandidates(files) {

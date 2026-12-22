@@ -54,8 +54,10 @@
 .adj-card:hover, .adj-card:focus-within { border-color: var(--accent-ink); }
 .adj-open, .adj-peer { flex-direction: column; align-items: stretch; white-space: normal; width: 100%; padding: 12px 14px 14px; line-height: 1.55; color: var(--t1); }
 .adj-open:focus-visible { outline: 1px solid var(--accent); }
-.adj-card > .adj-answer { position: absolute; top: 8px; right: 8px; }
-.adj-meta { min-height: 18px; padding-right: 40px; gap: 9px; color: var(--t3); font-size: 12px; }
+.adj-card-actions { justify-content: flex-end; gap: 2px; padding: 0 8px 6px; flex-wrap: wrap; }
+.adj-card-actions .adj-respond, .adj-enqueue { color: var(--accent-ink); }
+.adj-delete:hover, .adj-remove:hover { color: var(--warn-ink); background: var(--warn-tint); }
+.adj-meta { min-height: 18px; gap: 9px; color: var(--t3); font-size: 12px; }
 .adj-id, .adj-date, .adj-source { color: var(--t3); font-size: 12px; line-height: 1.5; }
 .adj-id { color: var(--t2); font-family: var(--mono); font-weight: 600; }
 .adj-lines .adj-id, .adj-rel-count { color: var(--accent-ink); }
@@ -87,7 +89,6 @@
 .adj-table .adj-preview { line-clamp: 3; }
 .adj-table .adj-preview, .adj-table .adj-now { font-size: 14px; }
 .adj-table .adj-questions .adj-meta:empty { display: none; }
-.adj-questions .adj-name { padding-right: 35px; }
 .adj-reader { position: absolute; top: 0; left: 0; background: rgba(0,0,0,.56); }
 .adj-scrim { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 .adj-spread { position: relative; width: min(1350px, 94vw); display: flex; align-items: center; justify-content: center; gap: 16px; }
@@ -121,7 +122,7 @@
 .adj-quote { color: var(--t2); font-size: 13px; line-height: 1.5; padding-left: 11px; border-left: 2px solid var(--l3); margin: 10px 0; max-height: 12vh; overflow-y: auto; }
 .adj-editor { width: 100%; height: 90px; margin: 8px 0; color: var(--t1); font-size: 14px; padding: 10px; background: var(--bg-4); border: 1px solid var(--l3); border-radius: 8px; }
 .adj-editor:focus { border-color: var(--accent); }
-.adj-controls, .adj-review-bar { flex-wrap: wrap; }
+.adj-controls, .adj-review-bar, .adj-paper-foot, .adj-side .adj-top { flex-wrap: wrap; }
 .adj-review-results { padding: 10px 20px 20px; }
 .adj-review-title { font-size: 17px; font-weight: 620; margin: 10px 0 6px; }
 .adj-review-item { padding: 12px 15px; background: var(--bg-5); border-radius: 10px; margin-top: 10px; border: 1px solid var(--l2); font-size: 13px; line-height: 1.6; }
@@ -143,7 +144,6 @@
 .adj-side .adj-goal, .adj-side .adj-name, .adj-side .adj-preview { font-size: 13px; }
 .adj-side .adj-tasks .adj-name { font-size: 16px; }
 .adj-side .adj-meta { gap: 4px; flex-wrap: wrap; }
-.adj-side .adj-card > .adj-answer { top: 2px; right: 0; }
 .adj-hidden { display: none; }
 @media (max-width: 1090px) {
     .adj-pop .adj-nav { width: 50px; padding: 6px; }

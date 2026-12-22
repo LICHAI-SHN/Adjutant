@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { findCandidates } from './candidates.mjs';
+import { findCandidates, findCard } from './candidates.mjs';
 
 const roles = {
   needs: ['direction.md', 'orders.md', 'order.md', 'requirements.md'],
@@ -190,7 +190,8 @@ function volumes({ root, scope }) {
       const saved = manifest(dir, name);
       if (saved.scope !== scope) continue;
       const { items, created } = saved;
-      const title = `${created.slice(0, 10)}｜${items[0].title}${items.length > 1 ? ` 等 ${items.length} 项` : ''}`;
+      const label = saved.action === 'delete' ? '删除备份 · ' : '';
+      const title = `${created.slice(0, 10)}｜${label}${items[0].title}${items.length > 1 ? ` 等 ${items.length} 项` : ''}`;
       const summary = items.slice(0, 4).map(item => item.source).join('、') + (items.length > 4 ? '…' : '');
       result.push({ id: `${month}/${name}`, title, summary, created });
     }
@@ -296,7 +297,7 @@ function publish(request, state, changes, dir) {
   try {
     for (const { file, next } of changes) {
       const temp = join(dirname(file.path), `.adjutant-${randomUUID()}.tmp`);
-      stage(temp, next, file.mode);
+      if (next !== null) stage(temp, next, file.mode);
       staged.push({ file, temp, next });
     }
     // Include unselected records and backlinks in the last freshness check, not just edited files.
@@ -306,7 +307,8 @@ function publish(request, state, changes, dir) {
       if (file.text === undefined) fs.linkSync(temp, file.path); // New shared index: never replace an existing file.
       else {
         if (read(file.path).sha256 !== file.sha256) throw Error(`归档期间文件已变化：${file.name}`);
-        fs.renameSync(temp, file.path);
+        if (edit.next === null) fs.renameSync(file.path, temp);
+        else fs.renameSync(temp, file.path);
       }
       applied.push(edit);
     }
@@ -315,7 +317,9 @@ function publish(request, state, changes, dir) {
     const failed = [];
     for (const { file, next, temp } of applied.reverse()) {
       try {
-        if (file.text === undefined) {
+        if (next === null) {
+          fs.linkSync(temp, file.path);
+        } else if (file.text === undefined) {
           if (fs.lstatSync(file.path).ino !== fs.lstatSync(temp).ino) throw Error('索引被替换');
           fs.unlinkSync(file.path);
         } else {
@@ -332,7 +336,7 @@ function publish(request, state, changes, dir) {
   }
 }
 
-function archive(request, state) {
+function archive(request, state, deleting = false) {
   const items = choose(request, state);
   const { root, scope } = request;
   const now = new Date();
@@ -350,23 +354,52 @@ function archive(request, state) {
     const originals = state.files.filter(f => !['tasks', 'knowledge'].includes(f.kind) || edits.has(f.name));
     const files = originals.map(({ name, sha256 }) => ({ name, sha256 }));
     const json = JSON.stringify({ version: 1, scope, created, nonce: randomUUID(), files,
+      action: deleting ? 'delete' : 'archive',
       items: items.map(({ name, source, title }) => ({ name, source, title })) }, null, 2) + '\n';
     const name = `review-${hash(json).slice(0, 32)}`;
     const dir = join(parent, name);
-    const changes = plan(originals, state.index, edits, items, dir, created.slice(0, 10));
+    let changes;
+    if (deleting) {
+      const [item] = items;
+      const file = originals.find(f => f.name === item.name);
+      const next = ['tasks', 'knowledge'].includes(file.kind) ? null :
+        file.text.slice(0, item.start) + file.text.slice(item.end);
+      changes = [{ file, next }];
+    } else changes = plan(originals, state.index, edits, items, dir, created.slice(0, 10));
     copy(originals, dir);
     fs.writeFileSync(join(dir, 'pending.json'), json, { flag: 'wx', mode: 0o600 });
     verify(dir, manifest(dir, name, true));
     publish(request, state, changes, dir);
-    return `已归档 ${items.length} 项，原文已校验：${dir}`;
+    return deleting ? '已删除卡片，可从归档审阅恢复副本。' : `已归档 ${items.length} 项，原文已校验：${dir}`;
   } finally { fs.rmdirSync(lock); }
 }
 
+function cardAction(request) {
+  const { kind, source, digest, action } = request.card ?? {};
+  if (!['archive', 'delete'].includes(action) || typeof source !== 'string' ||
+      !['tasks', 'knowledge', 'lines', 'needs', 'history', 'questions'].includes(kind)) throw Error('卡片或操作无效。');
+  const state = records(request);
+  const whole = kind === 'tasks' || kind === 'knowledge';
+  const name = whole ? source.replace(/^~\/\.adjutant\//, '') : source.replace(/:\d+$/, '');
+  const file = state.files.find(f => f.kind === (kind === 'questions' ? 'needs' : kind) && f.name === name);
+  if (!file || hash(file.text.replace(/^\uFEFF/, '')) !== digest) throw Error('卡片原文已变化，请刷新后重新选择。');
+  const item = findCard(state.files.filter(f => f.kind), file, kind, Number(source.slice(name.length + 1)));
+  state.candidates = [item];
+  state.token = hash(JSON.stringify([state.version, action, kind, item]));
+  if (request.op === 'cardPreview') {
+    const { start, end, ...summary } = item;
+    return { token: state.token, item: { ...summary, original: file.text.slice(start, end) } };
+  }
+  const message = archive({ ...request, ids: [item.id] }, state, action === 'delete');
+  return { message };
+}
+
 function run(input) {
-  if (!['preview', 'archive', 'restore'].includes(input?.op) || !['project', 'user'].includes(input.scope)) {
+  if (!['preview', 'archive', 'restore', 'cardPreview', 'cardApply'].includes(input?.op) || !['project', 'user'].includes(input.scope)) {
     throw Error('请指定审阅操作和范围。');
   }
   const request = { ...input, root: rootPath(input.root) };
+  if (input.op === 'cardPreview' || input.op === 'cardApply') return cardAction(request);
   let message;
   if (input.op === 'restore') message = restore(request);
   else if (input.op === 'archive') message = archive(request, snapshot(request));

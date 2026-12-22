@@ -82,6 +82,7 @@ local function document(path, text, task)
         page.issue = '读取失败。请检查权限、UTF-8 编码和大小（最多 512 KiB）。'
         return page
     end
+    page.digest = tern.sha256(text)
     local part, parts, heading = page, {}, nil
     local function finish()
         part.body = table.concat(parts, '\n')
@@ -336,8 +337,9 @@ local function state(text, model)
             end
         elseif blocked then
             line.blocked = line.blocked and (line.blocked .. '；' .. value) or value
-        elseif name == '待验证' and not line.verify then
-            line.verify = value
+        elseif name == '已验证' or name == '待验证' then
+            local field = name == '已验证' and 'verified' or 'verify'
+            line[field] = line[field] and (line[field] .. '；' .. value) or value
         else
             table.insert(line.details, body)
         end
@@ -352,6 +354,7 @@ local function project(cwd)
     local model = { cwd = cwd, lines = {}, questions = {}, needs = {}, history = {}, tasks = {} }
     if not files then model.notice = reason; return model end
     model.files = files
+    model.digests = {}
     local legacyTasks = false
     local function load(role, list, parse)
         coroutine.yield()
@@ -359,6 +362,7 @@ local function project(cwd)
         if not text then
             model[role .. 'Error'] = files[role] .. ' 读取失败。请检查权限、UTF-8 编码和大小（最多 512 KiB）。'
         elseif text:find('%S') then
+            model.digests[role] = tern.sha256(text)
             if role == 'direction' then legacyTasks = text:find('docs/事项/', 1, true) end
             parse(text, model, role == 'history')
             if #list == 0 and not (role == 'direction' and #model.questions > 0) and not text:find('<!-- adjutant:archived', 1, true) then

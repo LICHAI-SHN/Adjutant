@@ -2,14 +2,15 @@
 return function(ui, api, model, kind, item, needle, compose, closed)
     local el, shorten = api.el, api.shorten
     local actions, trail = {}, {}
-    local reply, draft = nil, ''
+    local reply, draft, sending = nil, '', false
+    local replies = api.replies
     local function button(u, key, parent, label, class, action, glyph)
         actions[key] = action
         return api.button(u, key, parent, label, class, nil, glyph)
     end
     local function guard(u)
         if not draft:find('%S') then return false end
-        u.text('replyHint', '请先放入草稿，或取消这条回复。')
+        u.text('replyHint', '请先加入批注或取消回复。')
         u.focus('editor')
         return true
     end
@@ -24,11 +25,39 @@ return function(ui, api, model, kind, item, needle, compose, closed)
         u.classes('paperFoot', 'adj-row adj-paper-foot')
         u.focus('replyCard')
     end
+    local function submit(u, key)
+        local texts = {}
+        local function append(citation, text, field)
+            if not citation.optional and not text:find('%S') then
+                u.text('replyHint', '请填写空白回复。')
+                u.focus(field)
+                return false
+            end
+            table.insert(texts, citation.text .. (text:find('%S') and '\n\n' .. text or ''))
+            return true
+        end
+        for i, entry in ipairs(replies) do
+            if not append(entry, entry.draft, kind == 'batch' and 'edit' .. i or 'editor') then return end
+        end
+        if reply and not append(reply, draft, 'editor') then return end
+        if key == 'insert' then
+            sending = true
+            u.attr('insert', 'disabled', '')
+            if reply then u.attr('editor', 'readonly', '')
+            else for i in ipairs(replies) do u.attr('edit' .. i, 'readonly', '') end end
+        end
+        u.send(key, 'click', table.concat(texts, '\n\n'))
+    end
+    local function submitButtons(u, bar, count)
+        button(u, 'copy', bar, count > 1 and '复制全部' or '复制回复', 'adj-button adj-copy', function(v) submit(v, 'copy') end)
+        local label = count > 1 and ('全部放入草稿 · ' .. count) or '放入对话草稿'
+        button(u, 'insert', bar, label, 'adj-button adj-primary', function(v) submit(v, 'insert') end)
+    end
     local function respond(u, chapter)
         if guard(u) then return end
         if reply then u.remove('reply') end
         if item.bundle then
-            reply = { ref = '附言（可选）', quote = '', text = item.body }
+            reply = { ref = '附言（可选）', quote = '', text = item.body, optional = true }
         else
             reply = api.citation(kind, item, chapter)
         end
@@ -43,13 +72,25 @@ return function(ui, api, model, kind, item, needle, compose, closed)
         u.field('editor', '')
         u.bind('editor', 'input')
         local bar = el(u, 'replyActions', pane, 'adj-row adj-controls')
-        el(u, 'replyHint', bar, 'adj-hint adj-grow', '仅追加，不自动发送。')
-        local function submit(v, key)
-            if not item.bundle and not draft:find('%S') then v.text('replyHint', '请先写回复。'); v.focus('editor'); return end
-            v.send(key, 'click', reply.text .. (draft ~= '' and '\n\n' .. draft or ''))
-        end
-        button(u, 'copy', bar, '复制回复', 'adj-button adj-copy', function(v) submit(v, 'copy') end)
-        button(u, 'insert', bar, '放入对话草稿', 'adj-button adj-primary', function(v) submit(v, 'insert') end)
+        el(u, 'replyHint', bar, 'adj-hint adj-grow', #replies > 0 and ('已有 ' .. #replies .. ' 条批注') or '不自动发送。')
+        button(u, 'enqueue', bar, '加入并继续', 'adj-button adj-enqueue', function(v)
+            if not reply.optional and not draft:find('%S') then
+                v.text('replyHint', '请先写回复。')
+                v.focus('editor')
+                return
+            end
+            reply.draft = draft
+            table.insert(replies, reply)
+            api.countReplies(v)
+            if chapter or not compose then
+                cancel(v)
+                v.text('replyCardLabel', '继续批注 · ' .. #replies)
+            else
+                draft = ''
+                close(v)
+            end
+        end, 'plus')
+        submitButtons(u, bar, #replies + 1)
         u.focus('editor')
     end
 
@@ -98,6 +139,31 @@ return function(ui, api, model, kind, item, needle, compose, closed)
         more(u)
     end
 
+    local function batch(u)
+        local body = el(u, 'paperBody', 'paper', 'adj-paper-body')
+        for i, entry in ipairs(replies) do
+            local k = 'edit' .. i
+            local head = el(u, k .. 'head', body, 'adj-row adj-reply-head')
+            el(u, k .. 'ref', head, 'adj-ref adj-grow', i .. ' · ' .. entry.ref)
+            button(u, k .. 'remove', head, '移除', 'adj-button adj-remove', function(v)
+                table.remove(replies, i)
+                api.countReplies(v)
+                if #replies == 0 then close(v); return end
+                v.remove('paperBody')
+                v.remove('paperFoot')
+                batch(v)
+            end)
+            el(u, k .. 'quote', body, 'adj-quote', entry.optional and entry.text or entry.quote)
+            el(u, k, body, 'adj-editor', nil, 'textarea')
+            u.field(k, entry.draft)
+            u.bind(k, 'input')
+        end
+        local foot = el(u, 'paperFoot', 'paper', 'adj-row adj-paper-foot')
+        el(u, 'replyHint', foot, 'adj-hint adj-grow', '共 ' .. #replies .. ' 条，不自动发送。')
+        button(u, 'done', foot, '继续添加', 'adj-button adj-done', close)
+        submitButtons(u, foot, #replies)
+    end
+
     local function contents(u)
         local body = el(u, 'paperBody', 'paper', 'adj-paper-body')
         if item.details then
@@ -109,6 +175,7 @@ return function(ui, api, model, kind, item, needle, compose, closed)
             fact('now', '当前状态', item.status)
             fact('next', '下一步', item.next)
             fact('block', '阻塞', item.blocked)
+            fact('verified', '已验证', item.verified)
             fact('verify', '待验证', item.verify)
             if #item.details > 0 then fact('notes', '工作记录', table.concat(item.details, '\n\n')) end
         elseif item.body and item.body ~= '' then
@@ -160,6 +227,7 @@ return function(ui, api, model, kind, item, needle, compose, closed)
         button(u, 'readerClose', top, nil, 'adj-button adj-reader-close', close, 'x')
         u.attr('readerClose', 'aria-label', '关闭卡片')
         el(u, 'paperTitle', paper, 'adj-paper-title', item.title)
+        if kind == 'batch' then batch(u); return end
         contents(u)
         local foot = el(u, 'paperFoot', paper, 'adj-row adj-paper-foot')
         button(u, 'replyCard', foot, '引用回复', 'adj-button adj-primary adj-reply-card', function(v) respond(v) end, 'message')
@@ -171,6 +239,15 @@ return function(ui, api, model, kind, item, needle, compose, closed)
             end, 'compass')
         end
         el(u, 'footSpace', foot, 'adj-grow')
+        if api.editable(kind, item) then
+            local function manage(v, action)
+                if guard(v) then return end
+                api.manage(v, kind, item, action)
+                close(v)
+            end
+            button(u, 'archiveCard', foot, '归档', 'adj-button adj-archive', function(v) manage(v, 'cardArchive') end, 'box')
+            button(u, 'deleteCard', foot, '删除', 'adj-button adj-delete', function(v) manage(v, 'cardDelete') end)
+        end
         button(u, 'done', foot, '关闭', 'adj-button adj-done', close)
         wing(u, 'right', right, '相关需求与历史')
     end
@@ -188,11 +265,27 @@ return function(ui, api, model, kind, item, needle, compose, closed)
     if model.sidebar then ui.anchor('reader', 'frame', { sizing = 'centered', margin = 0, dismiss = false }) end
     if compose then respond(ui) end
     return function(u, ev)
-        if ev.ev == 'dismiss' or (ev.ev == 'shortcut' and ev.value == 'dismiss') then
+        if ev.ev == 'replyResult' then
+            sending = false
+            if ev.value == 'ok' then
+                table.clear(replies)
+                api.countReplies(u)
+                draft = ''
+                close(u)
+            else
+                u.unset('insert', 'disabled')
+                if reply then u.unset('editor', 'readonly')
+                else for i in ipairs(replies) do u.unset('edit' .. i, 'readonly') end end
+                u.text('replyHint', '请核对草稿，或复制回复。')
+            end
+        elseif sending then return
+        elseif ev.ev == 'dismiss' or (ev.ev == 'shortcut' and ev.value == 'dismiss') then
             close(u)
         elseif ev.ev == 'input' and ev.key == 'editor' then
             draft = ev.value
-            u.text('replyHint', '仅追加，不自动发送。')
+        elseif ev.ev == 'input' and kind == 'batch' then
+            local entry = replies[tonumber(ev.key:match('^edit(%d+)$'))]
+            if entry then entry.draft = ev.value end
         elseif ev.ev == 'click' then
             if ev.key == 'scrim' then close(u)
             elseif actions[ev.key] then actions[ev.key](u) end
